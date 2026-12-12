@@ -1,0 +1,27 @@
+# Cloudflare CLI build output, generated types and local runtime state
+.cloudflare/
+.wrangler/
+
+# Secrets and local-only values (never commit)
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+
+# Hyperdrive request with a database password (docs/cloudflare-cli-with-your-agent.md)
+hyperdrive.json
+
+# Deploy-time secrets file used by `cf deploy --secrets-file`
+.secrets
+.secrets.*
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.log
+
+# Widget bundles, generated from widgets/ by `npm run build:widgets`
+src/widgets/generated.ts
