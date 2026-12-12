@@ -1,0 +1,26 @@
+# Copy this file to .dev.vars for local development (never commit .dev.vars)
+# Used by Better Auth locally and by the migration/seed scripts (owner role).
+BETTER_AUTH_SECRET=replace-with-a-random-32-byte-secret
+BETTER_AUTH_URL=http://localhost:5173
+
+# Owner-role connection string for the shared step-07 Neon branch, direct host
+# (no "-pooler"). Only the scripts read it. The Worker reaches Neon through
+# Hyperdrive, never through this value.
+DATABASE_URL=postgresql://neondb_owner:password@ep-example.region.aws.neon.tech/neondb?sslmode=require
+
+# Optional: owner-role connection string for the dedicated enterprise Neon database.
+# scripts/migrate-all.ts applies numbered migrations to both DATABASE_URL and
+# ENTERPRISE_DATABASE_URL in one run.
+ENTERPRISE_DATABASE_URL=postgresql://neondb_owner:password@ep-enterprise.region.aws.neon.tech/neondb?sslmode=require
+
+# Hyperdrive's local connection strings go in .env (also git-ignored), because
+# cf dev and Vite read them from there. Use the connector role on step-07.
+# CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://stockroom_connector:password@ep-example.region.aws.neon.tech/neondb?sslmode=require
+# CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=postgresql://stockroom_connector:password@ep-enterprise.region.aws.neon.tech/neondb?sslmode=require
+
+# Production migrations and seeding read from git-ignored .env.neon:
+#   npm run db:migrate:all:prod
+#   npm run db:seed:prod -- --org <your_org_id>
+#
+# Deploys read the Worker secret from a git-ignored .secrets file:
+#   npx cf deploy --secrets-file .secrets
