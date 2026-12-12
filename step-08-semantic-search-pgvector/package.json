@@ -1,0 +1,49 @@
+{
+  "name": "learn-mcp-step-08",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "typecheck": "cf workers types && tsc",
+    "test": "vitest run",
+    "deploy": "cf deploy",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:migrate:all": "tsx scripts/migrate-all.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "embed": "tsx scripts/embed.ts",
+    "eval:retrieval": "tsx scripts/eval-retrieval.ts",
+    "db:migrate:prod": "node --env-file=.env.neon --import tsx scripts/migrate.ts",
+    "db:migrate:all:prod": "node --env-file=.env.neon --import tsx scripts/migrate-all.ts",
+    "db:seed:prod": "node --env-file=.env.neon --import tsx scripts/seed.ts",
+    "embed:prod": "node --env-file=.env.neon --import tsx scripts/embed.ts",
+    "eval:retrieval:prod": "node --env-file=.env.neon --import tsx scripts/eval-retrieval.ts --live"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "latest",
+    "@better-auth/mcp": "latest",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.35.1",
+    "better-auth": "latest",
+    "pg": "^8.16.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.2",
+    "@cloudflare/vitest-plugin": "1.11.1",
+    "@electric-sql/pglite": "^0.3.14",
+    "@types/node": "26.6.11",
+    "@types/pg": "^8.15.6",
+    "cf": "1.1.0",
+    "tsx": "^4.21.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261208.1": true,
+    "workerd@1.20261207.1": true
+  }
+}
