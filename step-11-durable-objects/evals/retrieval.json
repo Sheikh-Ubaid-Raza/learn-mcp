@@ -1,0 +1,79 @@
+{
+  "threshold": 0.45,
+  "minFoundInTopThreeRate": 1.0,
+  "minAbstainAccuracy": 1.0,
+  "cases": [
+    {
+      "id": "demo-discount-new-customer",
+      "orgId": "org_demo_stockroom",
+      "question": "Can I give a 15% discount to a new customer?",
+      "expected": { "type": "cite", "documentId": "discounts.md", "line": 2 }
+    },
+    {
+      "id": "demo-discount-manager",
+      "orgId": "org_demo_stockroom",
+      "question": "When do we need manager approval for a rebate?",
+      "expected": { "type": "cite", "documentId": "discounts.md", "line": 4 }
+    },
+    {
+      "id": "demo-returns-opened",
+      "orgId": "org_demo_stockroom",
+      "question": "What is our returns rule for opened items?",
+      "expected": { "type": "cite", "documentId": "returns.md", "line": 3 }
+    },
+    {
+      "id": "demo-returns-defective",
+      "orgId": "org_demo_stockroom",
+      "question": "How do we handle a defective barcode scanner?",
+      "expected": { "type": "cite", "documentId": "returns.md", "line": 4 }
+    },
+    {
+      "id": "demo-credit-net-terms",
+      "orgId": "org_demo_stockroom",
+      "question": "What payment terms do approved accounts get on invoices?",
+      "expected": { "type": "cite", "documentId": "credit-terms.md", "line": 2 }
+    },
+    {
+      "id": "demo-abstain-offtopic",
+      "orgId": "org_demo_stockroom",
+      "question": "Do you offer drone delivery to the moon?",
+      "expected": { "type": "abstain" }
+    },
+    {
+      "id": "beta-discount-new-customer",
+      "orgId": "org_beta_wholesale",
+      "question": "What is the maximum discount for a first-time buyer?",
+      "expected": { "type": "cite", "documentId": "discounts.md", "line": 2 }
+    },
+    {
+      "id": "beta-discount-clearance",
+      "orgId": "org_beta_wholesale",
+      "question": "Are paper rolls eligible for promotional markdowns?",
+      "expected": { "type": "cite", "documentId": "discounts.md", "line": 4 }
+    },
+    {
+      "id": "beta-returns-opened-labels",
+      "orgId": "org_beta_wholesale",
+      "question": "Can a customer return opened adhesive labels?",
+      "expected": { "type": "cite", "documentId": "returns.md", "line": 3 }
+    },
+    {
+      "id": "beta-returns-damaged",
+      "orgId": "org_beta_wholesale",
+      "question": "How soon must damaged shipments be reported?",
+      "expected": { "type": "cite", "documentId": "returns.md", "line": 4 }
+    },
+    {
+      "id": "beta-credit-first-time",
+      "orgId": "org_beta_wholesale",
+      "question": "Do first-time buyers have to pay upfront before dispatch?",
+      "expected": { "type": "cite", "documentId": "credit-terms.md", "line": 3 }
+    },
+    {
+      "id": "beta-abstain-offtopic",
+      "orgId": "org_beta_wholesale",
+      "question": "What is the CEO's favorite pizza topping?",
+      "expected": { "type": "abstain" }
+    }
+  ]
+}

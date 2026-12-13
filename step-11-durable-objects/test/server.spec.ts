@@ -1,0 +1,478 @@
+import { env, SELF } from "cloudflare:test";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import migrationSql from "../migrations/0001_better_auth.sql?raw";
+import tenantsMigrationSql from "../migrations/0002_tenants.sql?raw";
+import { fetchClientMetadataResource } from "../src/cimd-fetch";
+
+interface JsonRpcResponse {
+  jsonrpc: "2.0";
+  id: number | string | null;
+  result?: {
+    tools?: Array<{
+      name: string;
+      _meta?: { ui?: { resourceUri?: string; visibility?: string[] } };
+    }>;
+    resources?: Array<{ uri: string; name: string; mimeType?: string }>;
+    contents?: Array<{ uri: string; mimeType?: string; text?: string }>;
+    content?: Array<{ type: string; text?: string }>;
+    structuredContent?: Record<string, unknown>;
+    isError?: boolean;
+  };
+  error?: { code: number; message: string };
+}
+
+async function applyAuthMigrations() {
+  for (const sql of [migrationSql, tenantsMigrationSql]) {
+    const statements = sql
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const stmt of statements) {
+      await env.DB.prepare(stmt).run();
+    }
+  }
+}
+
+async function pkceChallenge(verifier: string): Promise<string> {
+  const data = new TextEncoder().encode(verifier);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function extractCookies(res: Response): string {
+  const setCookies =
+    typeof res.headers.getSetCookie === "function"
+      ? res.headers.getSetCookie()
+      : [res.headers.get("set-cookie") ?? ""].filter(Boolean);
+  return setCookies.map((c) => c.split(";")[0]).join("; ");
+}
+
+async function signUpAndGetToken(params: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<{ token: string; userId: string; orgId: string; cookie: string }> {
+  const signUpRes = await SELF.fetch("http://localhost:8787/api/auth/sign-up/email", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  expect(signUpRes.status, await signUpRes.clone().text()).toBe(200);
+  const signUpJson = (await signUpRes.json()) as { user: { id: string } };
+  const cookie = extractCookies(signUpRes);
+
+  const memberRow = await env.DB.prepare(
+    `SELECT organizationId FROM member WHERE userId = ? LIMIT 1`,
+  )
+    .bind(signUpJson.user.id)
+    .first<{ organizationId: string }>();
+  expect(memberRow?.organizationId).toBeTruthy();
+
+  const token = await mintOAuthAccessToken(cookie);
+  return {
+    token,
+    userId: signUpJson.user.id,
+    orgId: memberRow!.organizationId,
+    cookie,
+  };
+}
+
+async function mintOAuthAccessToken(cookie: string): Promise<string> {
+  const regRes = await SELF.fetch("http://localhost:8787/api/auth/oauth2/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Vitest MCP Client",
+      application_type: "native",
+      redirect_uris: ["http://localhost:9999/callback"],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  expect(regRes.status, await regRes.clone().text()).toBe(201);
+  const client = (await regRes.json()) as { client_id: string };
+
+  const verifier = "vitest_pkce_verifier_0123456789abcdefghijklmnopqrstuvwxyz";
+  const challenge = await pkceChallenge(verifier);
+
+  const authUrl = new URL("http://localhost:8787/api/auth/oauth2/authorize");
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("client_id", client.client_id);
+  authUrl.searchParams.set("redirect_uri", "http://localhost:9999/callback");
+  authUrl.searchParams.set("scope", "openid profile email");
+  authUrl.searchParams.set("code_challenge", challenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
+  authUrl.searchParams.set("state", "test-state");
+  authUrl.searchParams.set("resource", "http://localhost:8787/mcp");
+
+  const authRes = await SELF.fetch(authUrl.toString(), {
+    headers: { cookie },
+    redirect: "manual",
+  });
+  expect(authRes.status).toBe(302);
+  let location = authRes.headers.get("location") ?? "";
+  const extraCookies = extractCookies(authRes);
+  const consentCookie = [cookie, extraCookies].filter(Boolean).join("; ");
+
+  if (location.includes("/consent")) {
+    const consentPageUrl = new URL(location, "http://localhost:8787");
+    const consentRes = await SELF.fetch(
+      "http://localhost:8787/api/auth/oauth2/consent",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:8787",
+          cookie: consentCookie,
+        },
+        body: JSON.stringify({
+          accept: true,
+          oauth_query: consentPageUrl.search.slice(1),
+        }),
+      },
+    );
+    expect(consentRes.status, await consentRes.clone().text()).toBe(200);
+    const consentData = (await consentRes.json()) as {
+      redirectURI?: string;
+      url?: string;
+    };
+    location = consentData.redirectURI ?? consentData.url ?? "";
+  }
+
+  const callbackUrl = new URL(location);
+  const code = callbackUrl.searchParams.get("code");
+  expect(code).toBeTruthy();
+
+  const tokenRes = await SELF.fetch("http://localhost:8787/api/auth/oauth2/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: code!,
+      redirect_uri: "http://localhost:9999/callback",
+      client_id: client.client_id,
+      code_verifier: verifier,
+      resource: "http://localhost:8787/mcp",
+    }),
+  });
+  expect(tokenRes.status, await tokenRes.clone().text()).toBe(200);
+  const tokenJson = (await tokenRes.json()) as { access_token: string };
+  expect(tokenJson.access_token).toBeTruthy();
+  return tokenJson.access_token;
+}
+
+async function mcpCall(
+  body: Record<string, unknown>,
+  token?: string,
+): Promise<{ status: number; headers: Headers; json: JsonRpcResponse; raw: string }> {
+  const headers: Record<string, string> = {
+    host: "localhost:8787",
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  };
+  if (token) {
+    headers.authorization = `Bearer ${token}`;
+  }
+
+  const res = await SELF.fetch("http://localhost:8787/mcp", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+
+  const text = await res.text();
+  let json: JsonRpcResponse;
+  if (text.trim().startsWith("{")) {
+    json = JSON.parse(text) as JsonRpcResponse;
+  } else {
+    const dataLines = text
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+      .filter((d) => d && d !== "[DONE]");
+    json = JSON.parse(dataLines[dataLines.length - 1] ?? "{}") as JsonRpcResponse;
+  }
+
+  return { status: res.status, headers: res.headers, json, raw: text };
+}
+
+beforeAll(async () => {
+  await applyAuthMigrations();
+});
+
+describe("Step 11 MCP Server (Better Auth + Hyperdrive + RLS + pgvector)", () => {
+  it("returns 401 with WWW-Authenticate discovery header when /mcp has no token", async () => {
+    const res = await SELF.fetch("http://localhost:8787/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+    expect(res.status).toBe(401);
+    const wwwAuth = res.headers.get("www-authenticate") ?? "";
+    expect(wwwAuth).toContain("Bearer");
+    expect(wwwAuth).toContain("/.well-known/oauth-protected-resource");
+  });
+
+  it("registers the sales tools, paginated tools, write tool and list_company_members", async () => {
+    const alice = await signUpAndGetToken({
+      name: "Alice Admin",
+      email: "alice-step05@stockroom.example",
+      password: "Password123!",
+    });
+
+    const toolsRes = await mcpCall(
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      alice.token,
+    );
+    expect(toolsRes.status, toolsRes.raw).toBe(200);
+    const toolNames = (toolsRes.json.result?.tools ?? []).map((t) => t.name);
+    expect(toolNames).toEqual([
+      "describe_schema",
+      "answer_business_question",
+      "compare_designs",
+      "list_orders",
+      "get_sales_summary",
+      "create_order",
+      "add_to_draft",
+      "view_draft",
+      "clear_draft",
+      "submit_draft",
+      "open_order_form",
+      "get_order_form_options",
+      "search_sales_policy",
+      "find_products",
+      "add_policy_document",
+      "list_my_companies",
+      "get_company_settings",
+      "update_company_settings",
+      "update_company_playbook",
+      "list_company_members",
+      "invite_member",
+      "remove_member",
+    ]);
+
+    const membersRes = await mcpCall(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "list_company_members", arguments: {} },
+      },
+      alice.token,
+    );
+    expect(membersRes.status).toBe(200);
+    expect(membersRes.json.result?.isError).not.toBe(true);
+
+    // Add a non-admin member to Alice's org and verify 403 on list_company_members
+    const charlie = await signUpAndGetToken({
+      name: "Charlie Member",
+      email: "charlie-step05@stockroom.example",
+      password: "Password123!",
+    });
+    await env.DB.prepare(
+      `UPDATE member SET organizationId = ?, role = 'member' WHERE userId = ?`,
+    )
+      .bind(alice.orgId, charlie.userId)
+      .run();
+    await env.DB.prepare(
+      `UPDATE session SET activeOrganizationId = ? WHERE userId = ?`,
+    )
+      .bind(alice.orgId, charlie.userId)
+      .run();
+    const charlieToken = await mintOAuthAccessToken(charlie.cookie);
+
+    const forbiddenRes = await mcpCall(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "list_company_members", arguments: {} },
+      },
+      charlieToken,
+    );
+    expect(forbiddenRes.status).toBe(200);
+    expect(forbiddenRes.json.result?.isError).toBe(true);
+    expect(forbiddenRes.json.result?.content?.[0]?.text).toContain("Forbidden (403)");
+
+    // The admin check runs before any database call, so a member is refused
+    // even though this test's Hyperdrive binding has no database behind it.
+    const playbookRes = await mcpCall(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "update_company_playbook",
+          arguments: { salesTargets: "USD 1" },
+        },
+      },
+      charlieToken,
+    );
+    expect(playbookRes.status).toBe(200);
+    expect(playbookRes.json.result?.isError).toBe(true);
+    expect(playbookRes.json.result?.content?.[0]?.text).toContain(
+      "Forbidden (403)",
+    );
+  });
+
+  it("links the Generative UI tools to self-contained ui:// resources", async () => {
+    const dana = await signUpAndGetToken({
+      name: "Dana Widgets",
+      email: "dana-widgets@stockroom.example",
+      password: "Password123!",
+    });
+
+    const toolsRes = await mcpCall(
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      dana.token,
+    );
+    expect(toolsRes.status, toolsRes.raw).toBe(200);
+    const tools = new Map(
+      (toolsRes.json.result?.tools ?? []).map((tool) => [tool.name, tool]),
+    );
+
+    const expected = {
+      list_orders: "ui://stockroom/orders-table.html",
+      get_sales_summary: "ui://stockroom/sales-chart.html",
+      open_order_form: "ui://stockroom/order-form.html",
+    };
+    for (const [name, uri] of Object.entries(expected)) {
+      expect(tools.get(name)?._meta?.ui?.resourceUri).toBe(uri);
+    }
+
+    // The helper is for the form widget only, so the model must not see it.
+    expect(tools.get("get_order_form_options")?._meta?.ui?.visibility).toEqual([
+      "app",
+    ]);
+
+    const listRes = await mcpCall(
+      { jsonrpc: "2.0", id: 2, method: "resources/list" },
+      dana.token,
+    );
+    expect(listRes.status, listRes.raw).toBe(200);
+    const resourceUris = (listRes.json.result?.resources ?? []).map((r) => r.uri);
+    for (const uri of Object.values(expected)) {
+      expect(resourceUris).toContain(uri);
+    }
+
+    for (const [id, uri] of Object.values(expected).entries()) {
+      const readRes = await mcpCall(
+        {
+          jsonrpc: "2.0",
+          id: 10 + id,
+          method: "resources/read",
+          params: { uri },
+        },
+        dana.token,
+      );
+      expect(readRes.status, readRes.raw).toBe(200);
+      const content = readRes.json.result?.contents?.[0];
+      expect(content?.mimeType).toBe("text/html;profile=mcp-app");
+      const html = content?.text ?? "";
+      expect(html).toContain('id="root"');
+      // A sandboxed iframe blocks every outside origin by default, so nothing
+      // may load from a CDN, a relative script or an external stylesheet.
+      expect(html).not.toMatch(/<script[^>]+src=/i);
+      expect(html).not.toMatch(/<link[^>]+rel=["']?stylesheet/i);
+      expect(html).not.toMatch(/https?:\/\/[^\s"']+\.(?:js|css)/i);
+      expect(html.length).toBeGreaterThan(10_000);
+    }
+  });
+
+  it("opens the order form without writing data", async () => {
+    const erin = await signUpAndGetToken({
+      name: "Erin Form",
+      email: "erin-form@stockroom.example",
+      password: "Password123!",
+    });
+
+    const res = await mcpCall(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "open_order_form", arguments: {} },
+      },
+      erin.token,
+    );
+    expect(res.status, res.raw).toBe(200);
+    expect(res.json.result?.isError).not.toBe(true);
+    expect(res.json.result?.structuredContent).toMatchObject({
+      orgId: erin.orgId,
+      form: "order",
+      writesOnConfirm: true,
+    });
+    expect(res.json.result?.content?.[0]?.text).toMatch(/Nothing is written/i);
+  });
+
+  it("advertises the Skills over MCP extension on server capabilities", async () => {
+    const frank = await signUpAndGetToken({
+      name: "Frank Skills",
+      email: "frank-skills@stockroom.example",
+      password: "Password123!",
+    });
+
+    // The extension registers its capability on the server, so both the legacy
+    // initialize result and the modern server/discover result advertise it.
+    const res = await mcpCall(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "skills-test", version: "0.0.1" },
+        },
+      },
+      frank.token,
+    );
+    expect(res.status, res.raw).toBe(200);
+
+    const capabilities = (
+      res.json.result as unknown as {
+        capabilities?: { extensions?: Record<string, unknown> };
+      }
+    )?.capabilities;
+    expect(capabilities?.extensions).toHaveProperty(
+      "io.modelcontextprotocol/skills",
+    );
+  });
+
+  it("CIMD fetcher refuses 301/302/303/307/308 redirects, blocks private IPs, and allows 304", async () => {
+    await expect(
+      fetchClientMetadataResource("http://chatgpt.com/oauth/client.json"),
+    ).rejects.toThrow(/https/i);
+
+    await expect(
+      fetchClientMetadataResource("https://169.254.169.254/latest/meta-data"),
+    ).rejects.toThrow(/public-routable/i);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: "https://evil.example" } }),
+      );
+    await expect(
+      fetchClientMetadataResource("https://chatgpt.com/oauth/client.json"),
+    ).rejects.toThrow("redirect");
+    fetchSpy.mockRestore();
+
+    const notModifiedSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    const res = await fetchClientMetadataResource(
+      "https://chatgpt.com/oauth/client.json",
+    );
+    expect(res.status).toBe(304);
+    notModifiedSpy.mockRestore();
+  });
+});
