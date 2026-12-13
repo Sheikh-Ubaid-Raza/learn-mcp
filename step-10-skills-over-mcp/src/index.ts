@@ -1,0 +1,1428 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { env } from "cloudflare:workers";
+import { requireMcpAuth } from "@better-auth/mcp";
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
+import { McpServer } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { z } from "zod";
+import { createAuth } from "./auth";
+import {
+  UpdateCompanyPlaybookInputSchema,
+  updateCompanyPlaybook,
+} from "./company-playbook";
+import {
+  UpdateCompanySettingsInputSchema,
+  getCompanySettings,
+  updateCompanySettings,
+} from "./company-settings";
+import type { QueryExecutor } from "./db";
+import type { EmbedderOptions } from "./embeddings";
+import {
+  renderConsentPage,
+  renderInvitationPage,
+  renderLoginPage,
+  type CompanyOption,
+} from "./pages";
+import {
+  AddPolicyDocumentInputSchema,
+  FindProductsInputSchema,
+  PolicyDocumentTooLargeError,
+  SearchSalesPolicyInputSchema,
+  findProductsByMeaning,
+  searchSalesPolicy,
+  upsertPolicyDocument,
+} from "./policy-search";
+import {
+  BusinessQuestionSchema,
+  CompareScenarioSchema,
+  CreateOrderInputSchema,
+  ListOrdersInputSchema,
+  OrderTargetNotFoundError,
+  SalesSummaryInputSchema,
+  createOrder,
+  describeNormalizedSchema,
+  getOrderFormOptions,
+  getSalesSummary,
+  listOrders,
+  runBusinessQuestion,
+  runCompareDesigns,
+} from "./sales-queries";
+import {
+  createTenantEnvelope,
+  isAdminRole,
+  resolveTenantContext,
+  tenantKey,
+  type TenantContext,
+} from "./tenant";
+import { routeTenantDb } from "./tenant-router";
+import { registerStockroomSkills } from "./skills";
+import { registerWidgetResources, WIDGET_URIS } from "./widgets.ts";
+
+const tenantStore = new AsyncLocalStorage<TenantContext>();
+
+function getTenantContext(): TenantContext {
+  const ctx = tenantStore.getStore();
+  if (!ctx) {
+    throw new Error("Missing authenticated tenant context");
+  }
+  return ctx;
+}
+
+function recoverableError(message: string) {
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: message }],
+  };
+}
+
+const EmptyInput = z.object({});
+
+const AnswerBusinessQuestionInput = z.object({
+  question: BusinessQuestionSchema.describe(
+    "Named business question to answer using a fixed, parameterized SQL query scoped to your company: " +
+      "monthly_revenue, top_products, best_customers, revenue_by_category, revenue_by_city, " +
+      "average_order_value, repeat_customers, order_status_breakdown, price_drift_check, or recent_orders.",
+  ),
+});
+
+const CompareDesignsInput = z.object({
+  scenario: CompareScenarioSchema.describe(
+    "Comparison scenario to run against both the unnormalized staging.flat_sales spreadsheet and the 3NF tables: " +
+      "customer_cities (update anomaly), product_prices (catalog vs sale price), " +
+      "multi_product_cells (1NF violation), or category_revenue (aggregation accuracy).",
+  ),
+});
+
+const InviteMemberInput = z.object({
+  email: z.string().trim().email().describe("Work email of the colleague to invite."),
+  role: z
+    .enum(["member", "admin"])
+    .default("member")
+    .describe("Role assigned when the colleague accepts the invitation."),
+});
+
+const RemoveMemberInput = z.object({
+  email: z
+    .string()
+    .trim()
+    .email()
+    .describe("Work email of the member to remove from your company."),
+});
+
+const SalesBriefingPromptArgs = z.object({
+  focus: z
+    .enum(["revenue", "customers", "products"])
+    .optional()
+    .describe("Optional focus area for the sales briefing."),
+});
+
+export function createServer(
+  caller: TenantContext,
+  overrideDb?: QueryExecutor,
+): McpServer {
+  const server = new McpServer({
+    name: "learn-mcp-step-10",
+    version: "0.1.0",
+  });
+  const envelope = createTenantEnvelope(caller);
+
+  /**
+   * Passages and questions must use the same embedding model, so both sides come
+   * from this one embedder: `@cf/baai/bge-m3` on Workers AI in the deployed
+   * Worker, and the deterministic test embedder when EMBEDDER_MODE=test.
+   */
+  const embedder: EmbedderOptions = {
+    ai: env.AI,
+    mode: env.EMBEDDER_MODE,
+  };
+
+  /**
+   * Every business query goes through the tenant router. Tools never know
+   * whether the company is on the shared tier (HYPERDRIVE + RLS) or a dedicated
+   * enterprise database (HYPERDRIVE_ENTERPRISE).
+   */
+  async function withTenantDb<T>(
+    fn: (db: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    return routeTenantDb(
+      env as unknown as Record<string, unknown>,
+      caller,
+      fn,
+      overrideDb,
+    );
+  }
+
+  server.registerTool(
+    "describe_schema",
+    {
+      title: "Describe Sales Schema",
+      description:
+        "Inspect the normalized 3NF sales database schema in Neon Postgres (tables, columns, primary keys, and foreign keys) without sample rows. Use this when asked how the database is structured, how tables relate, or why normal forms and org_id composite keys are used.",
+      inputSchema: EmptyInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      try {
+        const schema = await withTenantDb((db) => describeNormalizedSchema(db));
+        const summary = schema.tables
+          .map(
+            (t) =>
+              `- ${t.table} (PK: ${t.primaryKey.join(", ")}) — ${t.columns.length} columns, ${t.foreignKeys.length} FK(s)`,
+          )
+          .join("\n");
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Normalized 3NF Sales Schema (${schema.tables.length} tables):\n${summary}`,
+            },
+          ],
+          structuredContent: schema as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Database error while describing schema: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "answer_business_question",
+    {
+      title: "Answer Business Question",
+      description:
+        "Answer one of ten pre-reviewed, parameterized Stockroom sales questions (monthly_revenue, top_products, best_customers, revenue_by_category, revenue_by_city, average_order_value, repeat_customers, order_status_breakdown, price_drift_check, recent_orders) strictly scoped to the signed-in user's company. Never accepts raw SQL.",
+      inputSchema: AnswerBusinessQuestionInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question }) => {
+      try {
+        const result = await withTenantDb((db) =>
+          runBusinessQuestion(db, caller.orgId, question),
+        );
+
+        const textLines = [
+          `${result.question}: ${result.description}`,
+          `Company: ${result.orgId} | Rows: ${result.rowCount}`,
+        ];
+        if (result.hint) {
+          textLines.push(result.hint);
+        } else {
+          for (const row of result.rows) {
+            textLines.push(`- ${JSON.stringify(row)}`);
+          }
+        }
+
+        return {
+          content: [{ type: "text", text: textLines.join("\n") }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Database error while running "${question}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "compare_designs",
+    {
+      title: "Compare Flat vs 3NF Designs",
+      description:
+        "Run a comparison scenario against both the messy staging.flat_sales spreadsheet and the normalized 3NF tables to demonstrate data anomalies (customer_cities update anomaly, product_prices drift, multi_product_cells 1NF violation, category_revenue aggregation error).",
+      inputSchema: CompareDesignsInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ scenario }) => {
+      try {
+        const comparison = await withTenantDb((db) =>
+          runCompareDesigns(db, caller.orgId, scenario),
+        );
+
+        const text = [
+          `Design comparison (${comparison.scenario}):`,
+          comparison.anomalyExplanation,
+          `Flat spreadsheet rows: ${comparison.flatSpreadsheetRows.length} | 3NF rows: ${comparison.normalized3nfRows.length}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: comparison as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Database error while comparing designs for "${scenario}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "list_orders",
+    {
+      title: "List Orders",
+      description:
+        "Show this company's orders as an interactive Orders table in the chat, with date, customer, product and status filters plus cursor pagination. Use it when the user wants to see, browse, search, filter or page through individual orders. Use get_sales_summary instead when they ask for totals, trends or a chart. Never pass an org_id: the table always shows the signed-in company.",
+      inputSchema: ListOrdersInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: WIDGET_URIS.ordersTable } },
+    },
+    async (input) => {
+      try {
+        const result = await withTenantDb((db) =>
+          listOrders(db, caller.orgId, input),
+        );
+
+        const lines = [
+          `Orders for company ${result.orgId}: ${result.rowCount} row(s), page total ${result.pageTotal}.`,
+        ];
+        for (const row of result.rows) {
+          lines.push(
+            `- ${row.order_date} ${row.order_id} | ${row.customer_name} (${row.customer_id}) | ${row.status} | ${row.line_count} line(s), ${row.units} unit(s) | ${row.order_total}`,
+          );
+        }
+        if (result.hasMore && result.nextCursor) {
+          lines.push(
+            `More orders are available. Call list_orders again with cursor "${result.nextCursor}".`,
+          );
+        } else {
+          lines.push("That is the last page.");
+        }
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not list orders: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "get_sales_summary",
+    {
+      title: "Get Sales Summary",
+      description:
+        "Show paid revenue as an interactive Sales chart in the chat, grouped by month, product or customer, with an optional date range. Use it when the user asks for sales totals, revenue over time, top products, top customers or a chart. Use list_orders instead when they want the individual orders. For a full monthly review across several tools, load the monthly-sales-review skill. Never pass an org_id: the chart always shows the signed-in company.",
+      inputSchema: SalesSummaryInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: WIDGET_URIS.salesChart } },
+    },
+    async (input) => {
+      try {
+        const result = await withTenantDb((db) =>
+          getSalesSummary(db, caller.orgId, input),
+        );
+
+        const lines = [
+          `Sales summary for company ${result.orgId} by ${result.groupBy}: ${result.orderCount} paid order(s), total revenue ${result.totalRevenue}.`,
+        ];
+        for (const row of result.rows) {
+          const extra =
+            result.groupBy === "product"
+              ? `${row.units} unit(s)`
+              : `${row.order_count} order(s)`;
+          lines.push(`- ${row.label} (${row.key}): ${row.revenue} | ${extra}`);
+        }
+        if (result.note) {
+          lines.push(result.note);
+        }
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not build the sales summary: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create Order",
+      description:
+        "Create one order and its order lines for this company in a single transaction, when the user has already given every detail. Validates that the customer and products exist in this company, copies each product's current catalog price into order_items.unit_price, and returns the new order with its total. If the client serves this company's company-playbook skill, follow its sign-off steps before writing. It never accepts an org_id: the company comes from the signed-in user. If the user wants to enter an order interactively, use open_order_form instead.",
+      inputSchema: CreateOrderInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input) => {
+      try {
+        const result = await withTenantDb((db) =>
+          createOrder(db, caller.orgId, input),
+        );
+
+        const lines = [
+          `Created order ${result.orderId} for ${result.customerName} (${result.customerId}) on ${result.orderDate}, status ${result.status}.`,
+        ];
+        for (const item of result.items) {
+          lines.push(
+            `- line ${item.lineNo}: ${item.productName} (${item.productId}) x ${item.quantity} @ ${item.unitPrice} = ${item.lineTotal}`,
+          );
+        }
+        lines.push(`Order total: ${result.total}`);
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        if (err instanceof OrderTargetNotFoundError) {
+          return recoverableError(err.message);
+        }
+        return recoverableError(
+          `Could not create the order: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  registerAppTool(
+    server,
+    "open_order_form",
+    {
+      title: "Open Order Form",
+      description:
+        "Open an interactive order-entry form in the chat. Use it when the user wants to create, place, add or draft an order, change a line before saving, or fill the details in themselves. The form loads this company's customers and products, reviews the order, and calls create_order only after the user confirms. Do not pass ids or line items to this tool; the form collects them.",
+      inputSchema: EmptyInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { resourceUri: WIDGET_URIS.orderForm } },
+    },
+    async () => ({
+      content: [
+        {
+          type: "text",
+          text: "Opened the order form. Choose a customer and products, review the order, then confirm to save it. Nothing is written until you confirm.",
+        },
+      ],
+      structuredContent: {
+        orgId: caller.orgId,
+        form: "order",
+        writesOnConfirm: true,
+      },
+    }),
+  );
+
+  /**
+   * Widget-only helper: the model never sees it, but the order form calls it
+   * through the host to fill its customer and product pickers. Like every tool,
+   * it runs inside the caller's tenant transaction.
+   */
+  registerAppTool(
+    server,
+    "get_order_form_options",
+    {
+      title: "Order Form Options (widget only)",
+      description:
+        "Load bounded customer and product pick-lists for the order form widget. App-only: callable from the widget, never shown to the model.",
+      inputSchema: EmptyInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    async () => {
+      try {
+        const options = await withTenantDb((db) =>
+          getOrderFormOptions(db, caller.orgId),
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `${options.customers.length} customer(s) and ${options.products.length} product(s) for company ${options.orgId}.`,
+            },
+          ],
+          structuredContent: options as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not load order form options: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "search_sales_policy",
+    {
+      title: "Search Sales Policy",
+      description:
+        "Search the signed-in company's own sales policy documents (discounts, returns, credit terms) by meaning and return up to three matching passages, each with its documentId, line number and similarity. Always cite the documentId and line for every rule you use. If abstained is true, say plainly that the company's policies do not cover the question and suggest checking with a manager; never substitute general knowledge or the closest wrong rule. Never pass a company id: the search is always scoped to the company in the signed-in token.",
+      inputSchema: SearchSalesPolicyInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ question }) => {
+      try {
+        const result = await withTenantDb((db) =>
+          searchSalesPolicy(db, caller.orgId, question, embedder),
+        );
+
+        if (result.abstained) {
+          return {
+            content: [{ type: "text", text: result.message }],
+            structuredContent: result as unknown as Record<string, unknown>,
+          };
+        }
+
+        const lines = [result.message];
+        for (const passage of result.passages) {
+          lines.push(
+            `- ${passage.documentId} line ${passage.line} (${passage.title}, similarity ${passage.similarity}): ${passage.content}`,
+          );
+        }
+        lines.push(
+          "Cite the documentId and line number beside every rule you quote.",
+        );
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not search the sales policies: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "find_products",
+    {
+      title: "Find Products by Meaning",
+      description:
+        "Find products in the signed-in company's catalog by the meaning of their descriptions, for requests like 'something for keeping vaccines cold'. Returns up to ten matches with productId, name, category, catalog price, description and similarity. Cite the productId and name for each product you recommend. If abstained is true, say plainly that no matching product was found. Never pass a company id: the search is always scoped to the company in the signed-in token.",
+      inputSchema: FindProductsInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ query, limit }) => {
+      try {
+        const result = await withTenantDb((db) =>
+          findProductsByMeaning(
+            db,
+            caller.orgId,
+            query,
+            embedder,
+            limit,
+          ),
+        );
+
+        if (result.abstained) {
+          return {
+            content: [{ type: "text", text: result.message }],
+            structuredContent: result as unknown as Record<string, unknown>,
+          };
+        }
+
+        const lines = [result.message];
+        for (const product of result.products) {
+          lines.push(
+            `- ${product.productId} | ${product.name} (${product.categoryName}) | ${product.catalogPrice} | similarity ${product.similarity} | ${product.description}`,
+          );
+        }
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not search the product catalog: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "add_policy_document",
+    {
+      title: "Add Policy Document (admin only)",
+      description:
+        "Replace one of the signed-in company's policy documents (admin or owner role required). Splits the text into one passage per non-empty, non-heading line, embeds each passage with the same model used for search, and replaces the previous version of that document in one transaction. Use numbered rules, one per line, so every answer can cite a line. Returns a clear error for members, oversized documents and documents with no rules.",
+      inputSchema: AddPolicyDocumentInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input) => {
+      if (!isAdminRole(caller.role)) {
+        return recoverableError(
+          "Forbidden (403): only company admins can add or replace policy documents.",
+        );
+      }
+
+      try {
+        const result = await withTenantDb((db) =>
+          upsertPolicyDocument(db, caller.orgId, input, embedder),
+        );
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Stored ${result.documentId} ("${result.title}") for company ${result.orgId} as ${result.passageCount} rule passage(s). The previous version was replaced.`,
+            },
+          ],
+          structuredContent: result as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        if (err instanceof PolicyDocumentTooLargeError) {
+          return recoverableError(err.message);
+        }
+        return recoverableError(
+          `Could not store the policy document: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "list_my_companies",
+    {
+      title: "List My Companies",
+      description:
+        "List every company the signed-in user belongs to and show which company this connection is currently scoped to. To work in another company, reconnect your MCP client and pick that company during authorization; no tool switches companies.",
+      inputSchema: EmptyInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      const rows = await env.DB.prepare(
+        `SELECT o.id AS orgId, o.name AS name, o.slug AS slug, m.role AS role
+         FROM member m
+         JOIN organization o ON o.id = m.organizationId
+         WHERE m.userId = ?
+         ORDER BY m.createdAt ASC`,
+      )
+        .bind(caller.userId)
+        .all<{ orgId: string; name: string; slug: string; role: string }>();
+
+      const companies = (rows.results ?? []).map((c) => ({
+        ...c,
+        active: c.orgId === caller.orgId,
+      }));
+
+      const lines = companies.map(
+        (c) =>
+          `- ${c.name} (${c.orgId}) — role: ${c.role}${c.active ? " [ACTIVE]" : ""}`,
+      );
+      lines.push(
+        "To work in another company, reconnect your MCP client and select that company when signing in. No tool changes the company a token speaks for.",
+      );
+
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        structuredContent: {
+          activeOrgId: caller.orgId,
+          companies,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "get_company_settings",
+    {
+      title: "Get Company Settings",
+      description:
+        "Read the signed-in company's settings (currency, fiscal year start month, and sales threshold), cached in Workers KV under the company's scoped key. The company-playbook skill renders the same settings alongside this company's targets, terms and sign-off steps.",
+      inputSchema: EmptyInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      try {
+        const { settings, cacheHit } = await getCompanySettings(
+          env.SETTINGS_KV,
+          caller,
+          withTenantDb,
+        );
+        const text = [
+          `Company ${settings.orgId} settings (${cacheHit ? "KV cache hit" : "database"}):`,
+          `- Currency: ${settings.currency}`,
+          `- Fiscal year start month: ${settings.fiscalYearStart}`,
+          `- Sales threshold: ${settings.salesThreshold}`,
+        ].join("\n");
+
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: {
+            ...settings,
+            cacheHit,
+            kvKey: tenantKey(caller, "settings"),
+          },
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not read company settings: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_company_settings",
+    {
+      title: "Update Company Settings",
+      description:
+        "Update the signed-in company's settings (currency, fiscal year start month, or sales threshold) in Neon and clear the company's KV cache. Admin or owner role required.",
+      inputSchema: UpdateCompanySettingsInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input) => {
+      if (!isAdminRole(caller.role)) {
+        return recoverableError(
+          "Forbidden (403): only company admins can update company settings.",
+        );
+      }
+
+      try {
+        const settings = await updateCompanySettings(
+          env.SETTINGS_KV,
+          caller,
+          withTenantDb,
+          input,
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `Updated settings for ${settings.orgId}: ` +
+                `currency=${settings.currency}, fiscalYearStart=${settings.fiscalYearStart}, salesThreshold=${settings.salesThreshold}.`,
+            },
+          ],
+          structuredContent: settings as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not update company settings: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_company_playbook",
+    {
+      title: "Update Company Playbook (admin only)",
+      description:
+        "Replace this company's own playbook: its sales targets, product terms and sign-off steps, as short plain-text lines (admin or owner role required). Each field is capped at 500 characters. The server stores the text as data and renders it into the company-playbook skill for this company only, so an edited playbook changes that skill's file digests and the client asks the user to approve the new version. Use it for how this company works; a rule that must be quoted with a document and line belongs in add_policy_document instead. Never pass a company id: the company comes from the signed-in user.",
+      inputSchema: UpdateCompanyPlaybookInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input) => {
+      if (!isAdminRole(caller.role)) {
+        return recoverableError(
+          "Forbidden (403): only company admins can update the company playbook.",
+        );
+      }
+
+      try {
+        const playbook = await updateCompanyPlaybook(
+          withTenantDb,
+          caller.orgId,
+          input,
+        );
+
+        const lines = [
+          `Updated the company playbook for ${playbook.orgId}.`,
+          `- Sales targets: ${playbook.salesTargets || "(not set)"}`,
+          `- Product terms: ${playbook.productTerms || "(not set)"}`,
+          `- Sign-off steps: ${playbook.signoffSteps || "(not set)"}`,
+          "The company-playbook skill is rebuilt from these values, so its digests changed and clients will ask for approval of the new version.",
+        ];
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: playbook as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return recoverableError(
+          `Could not update the company playbook: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    "list_company_members",
+    {
+      title: "List Company Members",
+      description:
+        "List all members and roles in the signed-in user's company (admin or owner role required).",
+      inputSchema: EmptyInput,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      if (!isAdminRole(caller.role)) {
+        return recoverableError(
+          "Forbidden (403): only company admins can list company members.",
+        );
+      }
+
+      const rows = await env.DB.prepare(
+        `SELECT m.userId AS userId, u.name AS name, u.email AS email, m.role AS role
+         FROM member m
+         JOIN user u ON u.id = m.userId
+         WHERE m.organizationId = ?
+         ORDER BY m.createdAt ASC`,
+      )
+        .bind(caller.orgId)
+        .all<{ userId: string; name: string; email: string; role: string }>();
+
+      const members = rows.results ?? [];
+      const lines = members
+        .map((m) => `- ${m.name} (${m.email}) — ${m.role}`)
+        .join("\n");
+
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              members.length === 0
+                ? "No members found in this company."
+                : `Company [${caller.orgId}] members (${members.length}):\n${lines}`,
+          },
+        ],
+        structuredContent: {
+          orgId: caller.orgId,
+          members,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "invite_member",
+    {
+      title: "Invite Member",
+      description:
+        "Create a pending invitation for a colleague to join the signed-in user's company (admin or owner role required). Because the server sends no outbound email, share the returned /invitations/accept link with the invitee.",
+      inputSchema: InviteMemberInput,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ email, role }) => {
+      if (!isAdminRole(caller.role)) {
+        return recoverableError(
+          "Forbidden (403): only company admins can invite members.",
+        );
+      }
+
+      const normalizedEmail = email.toLowerCase();
+      const existingMember = await env.DB.prepare(
+        `SELECT m.id
+         FROM member m
+         JOIN user u ON u.id = m.userId
+         WHERE m.organizationId = ? AND lower(u.email) = ?
+         LIMIT 1`,
+      )
+        .bind(caller.orgId, normalizedEmail)
+        .first<{ id: string }>();
+
+      if (existingMember) {
+        return recoverableError(
+          `${normalizedEmail} is already a member of this company.`,
+        );
+      }
+
+      const invitationId = `inv_${crypto.randomUUID().slice(0, 16)}`;
+      const now = Date.now();
+      const expiresAt = now + 7 * 24 * 60 * 60 * 1000;
+
+      await env.DB.prepare(
+        `INSERT INTO invitation (id, organizationId, email, role, status, expiresAt, createdAt, inviterId)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      )
+        .bind(
+          invitationId,
+          caller.orgId,
+          normalizedEmail,
+          role,
+          expiresAt,
+          now,
+          caller.userId,
+        )
+        .run();
+
+      const baseUrl = env.BETTER_AUTH_URL.replace(/\/+$/, "");
+      const acceptUrl = `${baseUrl}/invitations/accept?id=${invitationId}`;
+
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Created invitation ${invitationId} for ${normalizedEmail} (${role}) in ${caller.orgId}.\n` +
+              `Share this link with the invitee (they must sign in with ${normalizedEmail}): ${acceptUrl}`,
+          },
+        ],
+        structuredContent: {
+          invitationId,
+          orgId: caller.orgId,
+          email: normalizedEmail,
+          role,
+          status: "pending",
+          acceptUrl,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "remove_member",
+    {
+      title: "Remove Member",
+      description:
+        "Remove a member from the signed-in user's company by email (admin or owner role required). The removed member loses access on their very next MCP call.",
+      inputSchema: RemoveMemberInput,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ email }) => {
+      if (!isAdminRole(caller.role)) {
+        return recoverableError(
+          "Forbidden (403): only company admins can remove members.",
+        );
+      }
+
+      const normalizedEmail = email.toLowerCase();
+      const target = await env.DB.prepare(
+        `SELECT m.id AS memberId, m.userId AS userId, m.role AS role
+         FROM member m
+         JOIN user u ON u.id = m.userId
+         WHERE m.organizationId = ? AND lower(u.email) = ?
+         LIMIT 1`,
+      )
+        .bind(caller.orgId, normalizedEmail)
+        .first<{ memberId: string; userId: string; role: string }>();
+
+      if (!target) {
+        return recoverableError(
+          `No member with email ${normalizedEmail} found in this company.`,
+        );
+      }
+
+      if (target.userId === caller.userId) {
+        return recoverableError(
+          "You cannot remove yourself from the company while using this connection.",
+        );
+      }
+
+      await env.DB.batch([
+        env.DB.prepare(
+          `DELETE FROM member WHERE id = ? AND organizationId = ?`,
+        ).bind(target.memberId, caller.orgId),
+        env.DB.prepare(
+          `UPDATE session SET activeOrganizationId = NULL
+           WHERE userId = ? AND activeOrganizationId = ?`,
+        ).bind(target.userId, caller.orgId),
+      ]);
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Removed ${normalizedEmail} from company ${caller.orgId}. Their access is revoked on their next call.`,
+          },
+        ],
+        structuredContent: {
+          orgId: caller.orgId,
+          removedEmail: normalizedEmail,
+          requestId: envelope.requestId,
+        },
+      };
+    },
+  );
+
+  server.registerResource(
+    "company_profile",
+    "stockroom://company/profile",
+    {
+      title: "Company Profile",
+      description:
+        "Verified tenant context for the current connection (company ID, role, and isolation tier).",
+      mimeType: "application/json",
+    },
+    async () => ({
+      contents: [
+        {
+          uri: "stockroom://company/profile",
+          mimeType: "application/json",
+          text: JSON.stringify(
+            {
+              orgId: caller.orgId,
+              userId: caller.userId,
+              role: caller.role,
+              tier: caller.tier,
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    "company_settings",
+    "stockroom://company/settings",
+    {
+      title: "Company Settings",
+      description:
+        "Current settings for the signed-in company (currency, fiscal year start, sales threshold).",
+      mimeType: "application/json",
+    },
+    async () => {
+      const { settings, cacheHit } = await getCompanySettings(
+        env.SETTINGS_KV,
+        caller,
+        withTenantDb,
+      );
+      return {
+        contents: [
+          {
+            uri: "stockroom://company/settings",
+            mimeType: "application/json",
+            text: JSON.stringify({ ...settings, cacheHit }, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerPrompt(
+    "sales_briefing",
+    {
+      title: "Company Sales Briefing",
+      description:
+        "Generate a sales briefing prompt scoped strictly to the signed-in company.",
+      argsSchema: SalesBriefingPromptArgs,
+    },
+    async ({ focus }) => ({
+      messages: [
+        {
+          role: "user",
+          content: {
+            type: "text",
+            text:
+              `Prepare a concise sales briefing for company ${caller.orgId}` +
+              (focus ? ` focusing on ${focus}` : "") +
+              `. First call get_company_settings to check the company's currency and threshold, then call get_sales_summary and list_orders.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  registerWidgetResources(server);
+
+  // Skills over MCP: the shared monthly-sales-review skill plus this company's
+  // own company-playbook skill, both served through the SDK's extension.
+  registerStockroomSkills(server, {
+    withDb: withTenantDb,
+    orgId: caller.orgId,
+  });
+
+  return server;
+}
+
+const mcpHandler = createMcpHandler(() => createServer(getTenantContext()), {
+  route: "/mcp",
+});
+
+function jsonResponse(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+}
+
+function jsonRpcErrorResponse(status: number, message: string): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      error: { code: -32000, message },
+      id: null,
+    }),
+    {
+      status,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    },
+  );
+}
+
+export default {
+  async fetch(
+    request: Request,
+    envArg: Env,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
+    const url = new URL(request.url);
+    const auth = createAuth(envArg);
+
+    if (
+      url.pathname.startsWith("/.well-known/") ||
+      url.pathname.startsWith("/api/auth/")
+    ) {
+      return auth.handler(request);
+    }
+
+    if (url.pathname === "/login") {
+      return new Response(renderLoginPage(), {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+
+    if (url.pathname === "/consent") {
+      const session = await auth.api
+        .getSession({ headers: request.headers })
+        .catch(() => null);
+      let companies: CompanyOption[] = [];
+      let activeOrgId: string | null = null;
+
+      if (session?.user?.id) {
+        const rows = await envArg.DB.prepare(
+          `SELECT o.id AS orgId, o.name AS name, m.role AS role
+           FROM member m
+           JOIN organization o ON o.id = m.organizationId
+           WHERE m.userId = ?
+           ORDER BY m.createdAt ASC`,
+        )
+          .bind(session.user.id)
+          .all<CompanyOption>();
+        companies = rows.results ?? [];
+        activeOrgId =
+          (session.session as { activeOrganizationId?: string | null })
+            ?.activeOrganizationId ?? null;
+      }
+
+      return new Response(
+        renderConsentPage(url.searchParams, companies, activeOrgId),
+        {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        },
+      );
+    }
+
+    if (url.pathname === "/api/company/select" && request.method === "POST") {
+      const session = await auth.api
+        .getSession({ headers: request.headers })
+        .catch(() => null);
+      if (!session?.user?.id || !session?.session?.id) {
+        return jsonResponse(401, { error: "Sign in required." });
+      }
+
+      const body = (await request.json().catch(() => ({}))) as {
+        orgId?: unknown;
+      };
+      const orgId = typeof body.orgId === "string" ? body.orgId.trim() : "";
+      if (!orgId) {
+        return jsonResponse(400, { error: "orgId is required." });
+      }
+
+      const membership = await envArg.DB.prepare(
+        `SELECT role FROM member WHERE organizationId = ? AND userId = ? LIMIT 1`,
+      )
+        .bind(orgId, session.user.id)
+        .first<{ role: string }>();
+
+      if (!membership) {
+        return jsonResponse(403, {
+          error: "Forbidden: you are not a member of that company.",
+        });
+      }
+
+      await envArg.DB.prepare(
+        `UPDATE session SET activeOrganizationId = ?, updatedAt = ? WHERE id = ? AND userId = ?`,
+      )
+        .bind(orgId, Date.now(), session.session.id, session.user.id)
+        .run();
+
+      return jsonResponse(200, { ok: true, orgId });
+    }
+
+    if (url.pathname === "/invitations/accept") {
+      const session = await auth.api
+        .getSession({ headers: request.headers })
+        .catch(() => null);
+
+      if (request.method === "GET") {
+        const invitationId = url.searchParams.get("id")?.trim() ?? "";
+        if (!invitationId) {
+          return new Response(
+            renderInvitationPage({
+              invitationId: "",
+              errorMessage: "Missing invitation id.",
+            }),
+            { status: 400, headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+
+        const inv = await envArg.DB.prepare(
+          `SELECT i.id, i.email, i.role, i.status, i.expiresAt, o.name AS orgName
+           FROM invitation i
+           JOIN organization o ON o.id = i.organizationId
+           WHERE i.id = ?
+           LIMIT 1`,
+        )
+          .bind(invitationId)
+          .first<{
+            id: string;
+            email: string;
+            role: string | null;
+            status: string;
+            expiresAt: number;
+            orgName: string;
+          }>();
+
+        if (!inv) {
+          return new Response(
+            renderInvitationPage({
+              invitationId,
+              errorMessage: "Invitation not found.",
+            }),
+            { status: 404, headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+
+        if (inv.expiresAt < Date.now() && inv.status === "pending") {
+          return new Response(
+            renderInvitationPage({
+              invitationId,
+              errorMessage: "This invitation has expired.",
+            }),
+            { status: 410, headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+
+        return new Response(
+          renderInvitationPage({
+            invitationId,
+            orgName: inv.orgName,
+            invitedEmail: inv.email,
+            role: inv.role ?? "member",
+            status: inv.status,
+            signedInEmail: session?.user?.email ?? null,
+          }),
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+
+      if (request.method === "POST") {
+        if (!session?.user?.id || !session?.user?.email) {
+          return jsonResponse(401, { error: "Sign in required." });
+        }
+
+        const body = (await request.json().catch(() => ({}))) as {
+          invitationId?: unknown;
+        };
+        const invitationId =
+          typeof body.invitationId === "string" ? body.invitationId.trim() : "";
+        if (!invitationId) {
+          return jsonResponse(400, { error: "invitationId is required." });
+        }
+
+        const inv = await envArg.DB.prepare(
+          `SELECT id, organizationId, email, role, status, expiresAt
+           FROM invitation
+           WHERE id = ?
+           LIMIT 1`,
+        )
+          .bind(invitationId)
+          .first<{
+            id: string;
+            organizationId: string;
+            email: string;
+            role: string | null;
+            status: string;
+            expiresAt: number;
+          }>();
+
+        if (!inv) {
+          return jsonResponse(404, { error: "Invitation not found." });
+        }
+        if (inv.status !== "pending") {
+          return jsonResponse(409, {
+            error: `Invitation is already ${inv.status}.`,
+          });
+        }
+        if (inv.expiresAt < Date.now()) {
+          return jsonResponse(410, { error: "Invitation has expired." });
+        }
+        if (
+          inv.email.toLowerCase() !== session.user.email.toLowerCase()
+        ) {
+          return jsonResponse(403, {
+            error:
+              "Forbidden: signed-in email does not match the invitation email.",
+          });
+        }
+
+        const now = Date.now();
+        const memberId = `mem_${crypto.randomUUID().slice(0, 12)}`;
+        await envArg.DB.batch([
+          envArg.DB.prepare(
+            `INSERT INTO member (id, organizationId, userId, role, createdAt)
+             VALUES (?, ?, ?, ?, ?)`,
+          ).bind(
+            memberId,
+            inv.organizationId,
+            session.user.id,
+            inv.role ?? "member",
+            now,
+          ),
+          envArg.DB.prepare(
+            `UPDATE invitation SET status = 'accepted' WHERE id = ?`,
+          ).bind(inv.id),
+          envArg.DB.prepare(
+            `UPDATE session SET activeOrganizationId = ?, updatedAt = ?
+             WHERE id = ? AND userId = ?`,
+          ).bind(
+            inv.organizationId,
+            now,
+            session.session.id,
+            session.user.id,
+          ),
+        ]);
+
+        return jsonResponse(200, {
+          ok: true,
+          orgId: inv.organizationId,
+          message:
+            "Invitation accepted! Reconnect your MCP client to use this company.",
+        });
+      }
+    }
+
+    if (url.pathname === "/mcp") {
+      const resource = `${envArg.BETTER_AUTH_URL.replace(/\/+$/, "")}/mcp`;
+      const protectedHandler = requireMcpAuth(
+        auth,
+        async (req, claims) => {
+          const resolution = await resolveTenantContext(
+            envArg.DB,
+            claims as Record<string, unknown>,
+          );
+
+          if (!resolution.ok) {
+            return jsonRpcErrorResponse(resolution.status, resolution.message);
+          }
+
+          return tenantStore.run(resolution.context, () =>
+            mcpHandler(req, envArg, ctx),
+          );
+        },
+        { resource },
+      );
+
+      return protectedHandler(request);
+    }
+
+    return new Response(
+      "Stockroom MCP server (Step 10 - Skills over MCP). Connect at /mcp.",
+      {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      },
+    );
+  },
+} satisfies ExportedHandler<Env>;
