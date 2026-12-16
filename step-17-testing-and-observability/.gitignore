@@ -1,0 +1,5 @@
+# Locally generated widget bundles and deployment secret JSON.
+src/widgets/generated.ts
+.secrets
+*.pem
+*.key

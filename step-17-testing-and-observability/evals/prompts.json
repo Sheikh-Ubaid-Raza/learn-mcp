@@ -1,0 +1,382 @@
+{
+  "version": 1,
+  "description": "30 realistic Stockroom prompts (sales manager and staff) with the expected tool, arguments and widget. Used by `npm run evals`: choice-only against staging tools/list, then a short read-only MCP connector run. Widget delivery is checked in the manual pass.",
+  "cases": [
+    {
+      "id": "list-pending-orders",
+      "team": "staff",
+      "prompt": "Show me every pending order from November 2026 so I can chase what's still open.",
+      "expected": {
+        "tool": "list_orders",
+        "arguments": { "status": "pending" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/orders-table.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "sales-summary-monthly",
+      "team": "manager",
+      "prompt": "How did our paid revenue trend across 2026, month by month? Show me the chart.",
+      "expected": {
+        "tool": "get_sales_summary",
+        "arguments": { "groupBy": "month" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/sales-chart.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "sales-summary-products",
+      "team": "manager",
+      "prompt": "Which products made the most paid revenue? Show me as a chart.",
+      "expected": {
+        "tool": "get_sales_summary",
+        "arguments": { "groupBy": "product" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/sales-chart.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "describe-schema",
+      "team": "staff",
+      "prompt": "Explain how our sales database tables and relationships are structured.",
+      "expected": {
+        "tool": "describe_schema",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "business-question-monthly-revenue",
+      "team": "manager",
+      "prompt": "What was our monthly revenue?",
+      "expected": {
+        "tool": "answer_business_question",
+        "arguments": { "question": "monthly_revenue" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "compare-customer-cities",
+      "team": "staff",
+      "prompt": "Why do customers show different cities in the flat spreadsheet? Run the customer cities comparison.",
+      "expected": {
+        "tool": "compare_designs",
+        "arguments": { "scenario": "customer_cities" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "policy-returns-opened-items",
+      "team": "staff",
+      "prompt": "What is our policy on returns for opened items?",
+      "expected": {
+        "tool": "search_sales_policy",
+        "arguments": {},
+        "requiredArgumentKeys": ["question"],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "find-products-vaccine-cold",
+      "team": "staff",
+      "prompt": "Find products for keeping vaccines cold.",
+      "expected": {
+        "tool": "find_products",
+        "arguments": {},
+        "requiredArgumentKeys": ["query"],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "create-order-cust-01",
+      "team": "staff",
+      "prompt": "Create a pending order for customer cust_01 dated 2026-12-10 with 2 units of prod_boxes.",
+      "expected": {
+        "tool": "create_order",
+        "arguments": {
+          "customerId": "cust_01",
+          "orderDate": "2026-12-10",
+          "status": "pending",
+          "items": [{ "productId": "prod_boxes", "quantity": 2 }]
+        },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "add-to-draft",
+      "team": "staff",
+      "prompt": "Add 3 units of prod_labels to my draft order, for customer cust_02 dated 2026-12-12.",
+      "expected": {
+        "tool": "add_to_draft",
+        "arguments": {
+          "customerId": "cust_02",
+          "orderDate": "2026-12-12",
+          "items": [{ "productId": "prod_labels", "quantity": 3 }]
+        },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "view-draft",
+      "team": "staff",
+      "prompt": "What's in my current draft order?",
+      "expected": {
+        "tool": "view_draft",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "clear-draft",
+      "team": "staff",
+      "prompt": "Discard my draft order; I don't want to save it.",
+      "expected": {
+        "tool": "clear_draft",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "submit-draft",
+      "team": "staff",
+      "prompt": "Save my draft order to the database now.",
+      "expected": {
+        "tool": "submit_draft",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "open-order-form",
+      "team": "staff",
+      "prompt": "Open the order form so I can enter a new order myself.",
+      "expected": {
+        "tool": "open_order_form",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/order-form.html"
+      }
+    },
+    {
+      "id": "add-policy-document-discounts",
+      "team": "manager",
+      "prompt": "Replace the policy document discounts.md titled Discounts with this rule: 1. Sales may give up to 10 percent off to new customers.",
+      "expected": {
+        "tool": "add_policy_document",
+        "arguments": { "documentId": "discounts.md" },
+        "requiredArgumentKeys": ["title", "content"],
+        "argumentIncludes": { "content": "10 percent" },
+        "widget": null
+      }
+    },
+    {
+      "id": "list-my-companies",
+      "team": "manager",
+      "prompt": "Which companies can I work in?",
+      "expected": {
+        "tool": "list_my_companies",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "get-company-settings",
+      "team": "staff",
+      "prompt": "What currency and sales threshold does our company use?",
+      "expected": {
+        "tool": "get_company_settings",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "update-company-settings",
+      "team": "manager",
+      "prompt": "Update our company settings: change the currency to EUR and set the sales threshold to 5000.",
+      "expected": {
+        "tool": "update_company_settings",
+        "arguments": { "currency": "EUR", "salesThreshold": 5000 },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "update-company-playbook",
+      "team": "manager",
+      "prompt": "Set our company's sign-off steps to: 1. Manager approves discounts over 10%. 2. Finance approves new credit accounts.",
+      "expected": {
+        "tool": "update_company_playbook",
+        "arguments": {},
+        "requiredArgumentKeys": ["signoffSteps"],
+        "argumentIncludes": { "signoffSteps": "Manager approves discounts" },
+        "widget": null
+      }
+    },
+    {
+      "id": "list-company-members",
+      "team": "manager",
+      "prompt": "Who are the members of our company and what roles do they have?",
+      "expected": {
+        "tool": "list_company_members",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "invite-member-admin",
+      "team": "manager",
+      "prompt": "Invite alice@stockroom.example as an admin.",
+      "expected": {
+        "tool": "invite_member",
+        "arguments": { "email": "alice@stockroom.example", "role": "admin" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "remove-member",
+      "team": "manager",
+      "prompt": "Remove bob@stockroom.example from the company.",
+      "expected": {
+        "tool": "remove_member",
+        "arguments": { "email": "bob@stockroom.example" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "bulk-import-orders",
+      "team": "staff",
+      "prompt": "Import this CSV as a file named january-orders.csv:\ncustomer_id,order_date,product_id,quantity,status\ncust_01,2026-12-10,prod_boxes,2,paid\ncust_02,2026-12-11,prod_labels,1,pending",
+      "expected": {
+        "tool": "bulk_import_orders",
+        "arguments": { "sourceName": "january-orders.csv" },
+        "requiredArgumentKeys": ["csv"],
+        "argumentIncludes": { "csv": "cust_01,2026-12-10,prod_boxes,2,paid" },
+        "widget": null
+      }
+    },
+    {
+      "id": "get-import-status",
+      "team": "staff",
+      "prompt": "How did my last order import go?",
+      "expected": {
+        "tool": "get_import_status",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "start-sales-report",
+      "team": "manager",
+      "prompt": "Start a year-end sales report for 2026.",
+      "expected": {
+        "tool": "start_sales_report",
+        "arguments": { "year": 2026 },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/task-status.html"
+      }
+    },
+    {
+      "id": "generate-range-report",
+      "team": "manager",
+      "prompt": "Generate a sales report covering 2024 through 2026.",
+      "expected": {
+        "tool": "generate_sales_report",
+        "arguments": { "year": 2026, "firstYear": 2024 },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/task-status.html"
+      }
+    },
+    {
+      "id": "cancel-sales-report",
+      "team": "manager",
+      "prompt": "Cancel my sales report task with ID 00000000-0000-4000-8000-000000000123.",
+      "expected": {
+        "tool": "cancel_sales_report",
+        "arguments": { "taskId": "00000000-0000-4000-8000-000000000123" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "get-report-status",
+      "team": "manager",
+      "prompt": "Check the status of my sales report.",
+      "expected": {
+        "tool": "get_report_status",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "approve-sales-report",
+      "team": "manager",
+      "prompt": "Approve the sales report rep_123 with the note Looks good.",
+      "expected": {
+        "tool": "approve_report",
+        "arguments": { "reportId": "rep_123", "approved": true },
+        "requiredArgumentKeys": ["note"],
+        "argumentIncludes": { "note": "Looks good" },
+        "widget": null
+      }
+    },
+    {
+      "id": "list-recent-events",
+      "team": "staff",
+      "prompt": "What are the latest company events?",
+      "expected": {
+        "tool": "list_recent_events",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    }
+  ]
+}
