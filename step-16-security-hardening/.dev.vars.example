@@ -1,0 +1,39 @@
+# Copy this file to .dev.vars for local development (never commit .dev.vars)
+# Used by Better Auth locally and by the migration/seed/embed scripts (owner role).
+BETTER_AUTH_SECRET=replace-with-a-random-32-byte-secret
+CONFIRMATION_SECRET=replace-with-an-independent-random-32-byte-secret
+BETTER_AUTH_URL=http://localhost:5173
+
+# The Cloudflare account that owns this step's resources (not a secret).
+CLOUDFLARE_ACCOUNT_ID=replace-with-your-account-id
+# The embed script uses the CLI profile associated with this account.
+CF_AUTH_PROFILE=second-account
+
+# Owner-role connection string for the shared step-11 development database, on a
+# direct host (no "-pooler"). Only the scripts read it. The Worker reaches Neon
+# through Hyperdrive, never through this value.
+DATABASE_URL=
+
+# Owner-role connection string for the dedicated enterprise development database.
+# scripts/migrate-all.ts applies numbered migrations to both in one run.
+ENTERPRISE_DATABASE_URL=
+
+# Hyperdrive's local connection strings go in .env (also git-ignored), because
+# cf dev and Vite read them from there. Use the step-11 connector role.
+# CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=
+# CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=
+
+# The embed and eval scripts call Workers AI through the REST API. Keep an API
+# token in this git-ignored file if you create one; otherwise they reuse the
+# token `cf auth login` already stores on your machine. Never name it
+# CLOUDFLARE_API_TOKEN, which cf would also pick up for deploys.
+# WORKERS_AI_API_TOKEN=replace-with-a-workers-ai-api-token
+
+# Production migrations, seeding and embedding read from git-ignored .env.neon:
+#   npm run db:migrate:all:prod
+#   npm run embed:prod -- --org <your_org_id>
+#   npm run embed:prod -- --org <second_org_id> --policy beta
+#   npm run eval:retrieval:prod
+#
+# Deploys read the Worker secret from a git-ignored .secrets file:
+#   npx cf deploy --secrets-file .secrets
