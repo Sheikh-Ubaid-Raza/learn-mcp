@@ -1,11 +1,16 @@
-name: Step 17 CI
+name: Step 18 CI/CD
 
 on:
   push:
+    branches: [main, master]
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: step-18-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -13,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: step-17-testing-and-observability
+        working-directory: step-18-deploy-and-test
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -23,7 +28,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -42,3 +47,146 @@ jobs:
 
       - name: Build the Worker and widgets
         run: npm run build
+
+  deploy-staging:
+    name: Deploy staging after tests pass
+    needs: verify
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://learn-mcp-step-18-staging.ubaid-stockroom.workers.dev
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply additive staging D1 migrations
+        run: node scripts/ci-migrate.mjs --mode staging
+
+      - name: Write staging Worker secrets file
+        env:
+          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          CONFIRMATION_SECRET: ${{ secrets.CONFIRMATION_SECRET }}
+        run: |
+          umask 077
+          node -e 'const fs=require("node:fs"); const s={BETTER_AUTH_SECRET:process.env.BETTER_AUTH_SECRET,CONFIRMATION_SECRET:process.env.CONFIRMATION_SECRET}; if(!s.BETTER_AUTH_SECRET||!s.CONFIRMATION_SECRET) throw new Error("Staging Worker secrets are not configured in the staging environment."); fs.writeFileSync(".secrets.ci", JSON.stringify(s));'
+
+      - name: Build once for staging
+        run: npm run build:staging
+
+      - name: Deploy prebuilt staging Worker
+        run: node node_modules/cf/bin/cf deploy --prebuilt --mode staging --secrets-file .secrets.ci --message "staging ${{ github.sha }}"
+
+      - name: Verify staging routes
+        run: node scripts/verify-production.mjs --mode staging
+
+      - name: Remove temporary secrets file
+        if: always()
+        run: rm -f .secrets.ci
+
+  eval-staging:
+    name: Automated evals against staging (release gate)
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: staging
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run step 17 automated evals against staging
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_MCP_TOKEN: ${{ secrets.EVAL_MCP_TOKEN }}
+          EVAL_MCP_URL: https://learn-mcp-step-18-staging.ubaid-stockroom.workers.dev/mcp
+        run: npm run evals
+
+      - name: Upload automated eval results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-eval-results
+          path: step-18-deploy-and-test/evals/results-auto.md
+          if-no-files-found: warn
+
+  deploy-production:
+    name: Deploy production (manual environment approval)
+    needs: eval-staging
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    # Configure the production GitHub environment with required reviewers.
+    # This job waits for their approval after the staging eval gate passes.
+    environment:
+      name: production
+      url: https://learn-mcp-step-18.ubaid-stockroom.workers.dev
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply additive production D1 migrations
+        run: node scripts/ci-migrate.mjs --mode production
+
+      - name: Write production Worker secrets file
+        env:
+          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          CONFIRMATION_SECRET: ${{ secrets.CONFIRMATION_SECRET }}
+        run: |
+          umask 077
+          node -e 'const fs=require("node:fs"); const s={BETTER_AUTH_SECRET:process.env.BETTER_AUTH_SECRET,CONFIRMATION_SECRET:process.env.CONFIRMATION_SECRET}; if(!s.BETTER_AUTH_SECRET||!s.CONFIRMATION_SECRET) throw new Error("Production Worker secrets are not configured in the production environment."); fs.writeFileSync(".secrets.ci", JSON.stringify(s));'
+
+      - name: Build once for production
+        run: npm run build:production
+
+      - name: Deploy prebuilt production Worker
+        run: node node_modules/cf/bin/cf deploy --prebuilt --mode production --secrets-file .secrets.ci --message "production ${{ github.sha }}"
+
+      - name: Verify production routes
+        run: node scripts/verify-production.mjs --mode production
+
+      - name: Remove temporary secrets file
+        if: always()
+        run: rm -f .secrets.ci
