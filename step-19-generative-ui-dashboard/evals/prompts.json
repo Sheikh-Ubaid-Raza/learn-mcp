@@ -1,0 +1,265 @@
+{
+  "version": 1,
+  "description": "20 realistic Stockroom prompts (sales manager and staff) with the expected tool, arguments and widget, including the Step 19 composed dashboard intents. Used by `npm run evals` for the choice-only and read-only MCP connector checks, and by the manual pass in Claude and ChatGPT where widgets are checked.",
+  "cases": [
+    {
+      "id": "quarter-review-dashboard",
+      "team": "manager",
+      "prompt": "How did we do last quarter? Show me the quarter at a glance with headline figures, revenue by month and the paid orders behind it.",
+      "expected": {
+        "tool": "compose_dashboard",
+        "arguments": {},
+        "requiredArgumentKeys": ["title", "blocks"],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/dashboard.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "monthly-sales-review-dashboard",
+      "team": "manager",
+      "prompt": "Prepare our monthly sales review for November 2026.",
+      "expected": {
+        "tool": "compose_dashboard",
+        "arguments": {},
+        "requiredArgumentKeys": ["title", "blocks"],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/dashboard.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "revenue-trend-monthly",
+      "team": "manager",
+      "prompt": "How did our paid revenue trend across 2026, month by month? Show me the chart.",
+      "expected": {
+        "tool": "get_sales_summary",
+        "arguments": { "groupBy": "month" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/sales-chart.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "top-products-chart",
+      "team": "manager",
+      "prompt": "Which products made the most paid revenue? Show me the chart.",
+      "expected": {
+        "tool": "get_sales_summary",
+        "arguments": { "groupBy": "product" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/sales-chart.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "top-customers-dashboard",
+      "team": "manager",
+      "prompt": "Who are our best customers this year? Show me a dashboard with the top customers chart and table.",
+      "expected": {
+        "tool": "compose_dashboard",
+        "arguments": {},
+        "requiredArgumentKeys": ["title", "blocks"],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/dashboard.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "pending-orders-table",
+      "team": "staff",
+      "prompt": "Show me every pending order from November 2026 so I can chase what's still open.",
+      "expected": {
+        "tool": "list_orders",
+        "arguments": { "status": "pending" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/orders-table.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "open-order-form",
+      "team": "staff",
+      "prompt": "Open the order form so I can enter a new order myself.",
+      "expected": {
+        "tool": "open_order_form",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/order-form.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "draft-and-imports-dashboard",
+      "team": "staff",
+      "prompt": "Show my draft order and how my recent order imports went.",
+      "expected": {
+        "tool": "compose_dashboard",
+        "arguments": {},
+        "requiredArgumentKeys": ["title", "blocks"],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/dashboard.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "start-year-end-report",
+      "team": "manager",
+      "prompt": "Start a year-end sales report for 2026 and show its status.",
+      "expected": {
+        "tool": "start_sales_report",
+        "arguments": { "year": 2026 },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/task-status.html"
+      }
+    },
+    {
+      "id": "threshold-kpis",
+      "team": "manager",
+      "prompt": "Are we above our sales threshold this year? Show me the KPI cards.",
+      "expected": {
+        "tool": "get_dashboard_kpis",
+        "arguments": {},
+        "requiredArgumentKeys": ["metrics"],
+        "argumentIncludes": {},
+        "widget": "ui://stockroom/dashboard.html"
+      },
+      "connector": true
+    },
+    {
+      "id": "latest-company-events",
+      "team": "staff",
+      "prompt": "What are the latest company events?",
+      "expected": {
+        "tool": "list_recent_events",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "company-settings",
+      "team": "staff",
+      "prompt": "What currency and sales threshold does our company use?",
+      "expected": {
+        "tool": "get_company_settings",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "policy-returns-opened-items",
+      "team": "staff",
+      "prompt": "What is our policy on returns for opened items?",
+      "expected": {
+        "tool": "search_sales_policy",
+        "arguments": {},
+        "requiredArgumentKeys": ["question"],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "find-products-cold-chain",
+      "team": "staff",
+      "prompt": "Find products for keeping vaccines cold.",
+      "expected": {
+        "tool": "find_products",
+        "arguments": {},
+        "requiredArgumentKeys": ["query"],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "add-lines-to-draft",
+      "team": "staff",
+      "prompt": "Add 3 units of prod_labels to my draft order, for customer cust_02 dated 2026-12-12.",
+      "expected": {
+        "tool": "add_to_draft",
+        "arguments": {
+          "customerId": "cust_02",
+          "orderDate": "2026-12-12",
+          "items": [{ "productId": "prod_labels", "quantity": 3 }]
+        },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "explain-schema",
+      "team": "staff",
+      "prompt": "Explain how our sales database tables and relationships are structured.",
+      "expected": {
+        "tool": "describe_schema",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "business-question-monthly-revenue",
+      "team": "manager",
+      "prompt": "What was our monthly revenue?",
+      "expected": {
+        "tool": "answer_business_question",
+        "arguments": { "question": "monthly_revenue" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      },
+      "connector": true
+    },
+    {
+      "id": "compare-customer-cities",
+      "team": "staff",
+      "prompt": "Why do customers show different cities in the flat spreadsheet? Run the customer cities comparison.",
+      "expected": {
+        "tool": "compare_designs",
+        "arguments": { "scenario": "customer_cities" },
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    },
+    {
+      "id": "bulk-import-orders",
+      "team": "staff",
+      "prompt": "Import this CSV as a file named january-orders.csv:\ncustomer_id,order_date,product_id,quantity,status\ncust_01,2026-12-10,prod_boxes,2,paid\ncust_02,2026-12-11,prod_labels,1,pending",
+      "expected": {
+        "tool": "bulk_import_orders",
+        "arguments": { "sourceName": "january-orders.csv" },
+        "requiredArgumentKeys": ["csv"],
+        "argumentIncludes": { "csv": "cust_01,2026-12-10,prod_boxes,2,paid" },
+        "widget": null
+      }
+    },
+    {
+      "id": "get-import-status",
+      "team": "staff",
+      "prompt": "How did my last order import go?",
+      "expected": {
+        "tool": "get_import_status",
+        "arguments": {},
+        "requiredArgumentKeys": [],
+        "argumentIncludes": {},
+        "widget": null
+      }
+    }
+  ]
+}
