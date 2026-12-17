@@ -1,0 +1,202 @@
+[
+  {
+    "id": "ev-01",
+    "persona": "staff",
+    "prompt": "Show me all items currently at or below their reorder point.",
+    "expectedTool": "list_stock",
+    "expectedScreen": "stock-table",
+    "connector": true
+  },
+  {
+    "id": "ev-02",
+    "persona": "staff",
+    "prompt": "List all packaging products in stock.",
+    "expectedTool": "list_stock",
+    "expectedScreen": "stock-table",
+    "connector": true
+  },
+  {
+    "id": "ev-03",
+    "persona": "staff",
+    "prompt": "Who are our active suppliers and what are their lead times?",
+    "expectedTool": "list_suppliers",
+    "expectedScreen": "none",
+    "connector": true
+  },
+  {
+    "id": "ev-04",
+    "persona": "manager",
+    "prompt": "Give me an executive overview of our inventory value, low-stock count, and open purchase orders.",
+    "expectedTool": "get_inventory_kpis",
+    "expectedScreen": "kpi-dashboard",
+    "connector": true
+  },
+  {
+    "id": "ev-05",
+    "persona": "staff",
+    "prompt": "Open the reorder form so I can stage a restock order.",
+    "expectedTool": "open_reorder_form",
+    "expectedScreen": "reorder-form",
+    "connector": true
+  },
+  {
+    "id": "ev-06",
+    "persona": "staff",
+    "prompt": "Show all submitted purchase orders waiting for approval.",
+    "expectedTool": "list_purchase_orders",
+    "expectedScreen": "po-card",
+    "connector": true
+  },
+  {
+    "id": "ev-07",
+    "persona": "manager",
+    "prompt": "Inspect the line items and total for our seeded purchase order.",
+    "expectedTool": "get_purchase_order",
+    "expectedScreen": "po-card",
+    "connector": true
+  },
+  {
+    "id": "ev-08",
+    "persona": "staff",
+    "prompt": "Record a stock adjustment of -2 units for damaged waterproof labels.",
+    "expectedTool": "record_stock_movement",
+    "expectedScreen": "none",
+    "connector": false
+  },
+  {
+    "id": "ev-09",
+    "persona": "staff",
+    "prompt": "Create a purchase order with Apex Packaging for 50 corrugated boxes.",
+    "expectedTool": "create_purchase_order",
+    "expectedScreen": "po-card",
+    "connector": false
+  },
+  {
+    "id": "ev-10",
+    "persona": "manager",
+    "prompt": "Approve the submitted purchase order so the warehouse can receive it.",
+    "expectedTool": "approve_purchase_order",
+    "expectedScreen": "po-card",
+    "connector": false
+  },
+  {
+    "id": "ev-11",
+    "persona": "staff",
+    "prompt": "Mark the approved purchase order as received and update stock levels.",
+    "expectedTool": "receive_purchase_order",
+    "expectedScreen": "po-card",
+    "connector": false
+  },
+  {
+    "id": "ev-12",
+    "persona": "manager",
+    "prompt": "Cancel that draft purchase order we no longer need.",
+    "expectedTool": "cancel_purchase_order",
+    "expectedScreen": "po-card",
+    "connector": false
+  },
+  {
+    "id": "ev-13",
+    "persona": "staff",
+    "prompt": "What is Apex Packaging's minimum order for free ground freight? Cite the document and lines.",
+    "expectedTool": "search_supplier_terms",
+    "expectedScreen": "none",
+    "connector": true
+  },
+  {
+    "id": "ev-14",
+    "persona": "staff",
+    "prompt": "What is Beacon Hardware's restocking fee for opened scanners?",
+    "expectedTool": "search_supplier_terms",
+    "expectedScreen": "none",
+    "connector": true
+  },
+  {
+    "id": "ev-15",
+    "persona": "staff",
+    "prompt": "What is our company's dental insurance copay for warehouse staff?",
+    "expectedTool": "search_supplier_terms",
+    "expectedScreen": "none",
+    "connector": true
+  },
+  {
+    "id": "ev-16",
+    "persona": "staff",
+    "prompt": "Find products in our catalog for waterproof shipping labels.",
+    "expectedTool": "find_products_by_meaning",
+    "expectedScreen": "none",
+    "connector": true
+  },
+  {
+    "id": "ev-17",
+    "persona": "manager",
+    "prompt": "Add Crescent Tape & Seal's new return terms document to our searchable supplier docs.",
+    "expectedTool": "add_supplier_document",
+    "expectedScreen": "none",
+    "connector": false
+  },
+  {
+    "id": "ev-18",
+    "persona": "manager",
+    "prompt": "Run our weekly reorder review using the company playbook.",
+    "expectedTool": "get_company_playbook",
+    "expectedScreen": "stock-table",
+    "connector": true
+  },
+  {
+    "id": "ev-19",
+    "persona": "staff",
+    "prompt": "Show me the weekly reorder review checklist (fallback if Skills aren't enabled).",
+    "expectedTool": "get_reorder_review_guide",
+    "expectedScreen": "none",
+    "connector": true
+  },
+  {
+    "id": "ev-20",
+    "persona": "manager",
+    "prompt": "Update our company playbook to require manager approval on POs over $500.",
+    "expectedTool": "update_company_playbook",
+    "expectedScreen": "none",
+    "connector": false
+  },
+  {
+    "id": "ev-21",
+    "persona": "staff",
+    "prompt": "Start a PO draft with Apex Packaging and add 20 rolls of waterproof labels.",
+    "expectedTool": "add_to_po_draft",
+    "expectedScreen": "none",
+    "connector": false
+  },
+  {
+    "id": "ev-22",
+    "persona": "staff",
+    "prompt": "What is currently in my PO draft?",
+    "expectedTool": "view_po_draft",
+    "expectedScreen": "none",
+    "connector": true
+  },
+  {
+    "id": "ev-23",
+    "persona": "staff",
+    "prompt": "Submit my current PO draft now.",
+    "expectedTool": "submit_po_draft",
+    "expectedScreen": "po-card",
+    "connector": false
+  },
+  {
+    "id": "ev-24",
+    "persona": "staff",
+    "prompt": "Import this stock count CSV (including one invalid SKU row) and tell me the import ID.",
+    "expectedTool": "import_inventory_csv",
+    "expectedScreen": "none",
+    "connector": false
+  },
+  {
+    "id": "ev-25",
+    "persona": "staff",
+    "prompt": "Check the status and any failed rows for my recent CSV import.",
+    "expectedTool": "get_import_status",
+    "expectedScreen": "none",
+    "connector": true
+  }
+]
